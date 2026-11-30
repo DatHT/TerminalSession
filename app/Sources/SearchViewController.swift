@@ -16,8 +16,13 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     NSSearchFieldDelegate {
 
     private enum Mode { case folders, terminals }
+    private enum SessionSection: String {
+        case recent = "Today & Yesterday"
+        case all = "All Items"
+    }
+
     private enum SessionRow {
-        case heading(String)
+        case heading(SessionSection)
         case emptyRecent(String)
         case recent(RecentTabRow)
         case folder(FolderRow)
@@ -179,13 +184,13 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
             left.0 == right.0 ? left.1.tab.tabId < right.1.tab.tabId : left.0 > right.0
         }.map { SessionRow.recent($0.1) }
 
-        sessions = [.heading("Today & Yesterday")]
+        sessions = [.heading(.recent)]
         if recent.isEmpty {
             sessions.append(.emptyRecent(q.isEmpty ? "No terminal activity recorded for today or yesterday." : "No recent tabs match your search."))
         } else {
             sessions.append(contentsOf: recent)
         }
-        if !folders.isEmpty { sessions.append(.heading("All Items")) }
+        if !folders.isEmpty { sessions.append(.heading(.all)) }
         sessions.append(contentsOf: folders.map(SessionRow.folder))
         reloadAndSelectFirst()
     }
@@ -379,8 +384,8 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
         }
 
         switch sessions[row] {
-        case .heading(let title):
-            cell.configure(title: title, subtitle: "", badge: "", accent: false)
+        case .heading(let section):
+            return SectionHeaderView(title: section.rawValue, leadingSection: section == .recent)
         case .emptyRecent(let message):
             cell.configure(title: "", subtitle: message, badge: "", accent: false)
         case .recent(let recent):
@@ -421,8 +426,44 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { isHeading(row) }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        isSelectable(row) ? tableView.rowHeight : 26
+        if mode == .folders, sessions.indices.contains(row), case .heading(let section) = sessions[row] {
+            return section == .recent ? 30 : 42
+        }
+        return isSelectable(row) ? tableView.rowHeight : 26
     }
+}
+
+private final class SectionHeaderView: NSTableCellView {
+    init(title: String, leadingSection: Bool) {
+        super.init(frame: .zero)
+
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 11, weight: .semibold)
+        heading.textColor = leadingSection ? .controlAccentColor : .secondaryLabelColor
+        heading.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(heading)
+
+        NSLayoutConstraint.activate([
+            heading.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            heading.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            heading.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+
+        if !leadingSection {
+            let divider = NSBox()
+            divider.boxType = .separator
+            divider.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(divider)
+            NSLayoutConstraint.activate([
+                divider.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+                divider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+                divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+                divider.heightAnchor.constraint(equalToConstant: 1),
+            ])
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 // A two-line row: bold title + optional badge, dim subtitle. Recolors when
