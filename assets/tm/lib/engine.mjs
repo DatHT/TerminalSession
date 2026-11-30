@@ -22,6 +22,7 @@ import { touch, readUsage, recentPaths } from "./usage.mjs";
  * @property {string} tty
  * @property {boolean} selected
  * @property {boolean} frontmost
+ * @property {number|null} startedAt  earliest process start on the TTY, in epoch ms
  * @property {string|null} cwd    normalized working directory
  * @property {string|null} proc   foreground process label ("claude"/"shell"/…)
  *
@@ -131,6 +132,7 @@ export async function scanTabs() {
   for (const t of tabs) {
     const info = cwds.get(shortTty(t.tty));
     t.cwd = info ? info.cwd : null;
+    t.startedAt = info ? info.startedAt : null;
     t.proc = info ? info.proc : null;
   }
 
@@ -152,7 +154,7 @@ export async function listSessions() {
   const unresolved = [];
   for (const t of tabs) {
     if (!t.cwd) {
-      unresolved.push({ app: t.app, tabId: t.tabId, tty: shortTty(t.tty), proc: t.proc || null });
+      unresolved.push({ app: t.app, tabId: t.tabId, tty: shortTty(t.tty), proc: t.proc || null, startedAt: t.startedAt });
       continue; // no folder ⇒ can't group by folder; reported as a count instead
     }
     let g = byPath.get(t.cwd);

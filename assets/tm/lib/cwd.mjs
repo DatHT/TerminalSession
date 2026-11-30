@@ -79,9 +79,28 @@ export function orderCandidates(arr) {
   return { order, labelPid };
 }
 
+// ps prints the start time in the C locale and UTC (see resolveCwds).
+export function parseProcessSnapshot(stdout, wanted) {
+  const byTty = new Map();
+  const row = /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(\S+ +\S+ +\d+ +\S+ +\d+)\s+(.*)$/;
+  for (const line of stdout.split("\n")) {
+    const match = line.match(row);
+    if (!match) continue;
+    const [, pid, ppid, tpgid, tty, start, cmd] = match;
+    if (!wanted.has(tty)) continue;
+    if (!byTty.has(tty)) byTty.set(tty, []);
+    const time = Date.parse(start + " GMT");
+    byTty.get(tty).push({
+      pid: Number(pid), ppid: Number(ppid), tpgid: Number(tpgid), cmd,
+      startedAt: Number.isFinite(time) ? time : null,
+    });
+  }
+  return byTty;
+}
+
 /**
  * @param {string[]} ttys e.g. ["/dev/ttys014", "ttys011"]
- * @returns {Promise<{cwds: Map<string,{cwd:string, proc:string|null}>, warnings: string[]}>}
+ * @returns {Promise<{cwds: Map<string,{cwd:string|null, proc:string|null, startedAt:number|null}>, warnings: string[]}>}
  *   short-tty -> {cwd, process label}, plus any non-fatal warnings (timeouts)
  *   the caller should surface so a partial result is never silent.
  */
@@ -91,25 +110,15 @@ export async function resolveCwds(ttys) {
   const cwds = new Map();
   if (wanted.size === 0) return { cwds, warnings };
 
-  // 1) One ps snapshot: pid, ppid, foreground-pgid, tty, and full command.
-  const ps = await run(PS, ["-A", "-o", "pid=,ppid=,tpgid=,tty=,command="], { timeoutMs: 10000 });
+  // 1) Use UTC so repeated local times during a clock change are unambiguous.
+  const ps = await run("/usr/bin/env", [
+    "LC_ALL=C", "TZ=UTC0", PS, "-A", "-o", "pid=,ppid=,tpgid=,tty=,lstart=,command=",
+  ], { timeoutMs: 10000 });
   if (ps.code === 124) {
     warnings.push("process list timed out — some tabs may be unresolved");
   }
 
-  /** @type {Map<string, Array<{pid:number, ppid:number, tpgid:number, cmd:string}>>} */
-  const byTty = new Map();
-  // pid, ppid, tpgid (may be -1), tty, command(rest).
-  const re = /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(.*)$/;
-  for (const line of ps.stdout.split("\n")) {
-    const m = line.match(re);
-    if (!m) continue;
-    const tty = m[4];
-    if (tty === "??" || tty === "?" || !wanted.has(tty)) continue;
-    let arr = byTty.get(tty);
-    if (!arr) byTty.set(tty, (arr = []));
-    arr.push({ pid: Number(m[1]), ppid: Number(m[2]), tpgid: Number(m[3]), cmd: m[5] });
-  }
+  const byTty = parseProcessSnapshot(ps.stdout, wanted);
 
   // 2) Resolve the cwd of EVERY process on a wanted tty (chunked lsof). Doing
   //    them all — not just fg+shell — means a tab is only unresolvable if none
@@ -134,10 +143,13 @@ export async function resolveCwds(ttys) {
       const c = pidCwd.get(pid);
       if (c) { raw = c; break; }
     }
-    if (!raw) continue; // truly unresolvable; surfaced as a count by the caller
-
     const labelRec = arr.find((p) => p.pid === labelPid) || arr[0];
-    cwds.set(tty, { cwd: lightNormalize(raw), proc: procLabel(labelRec.cmd) });
+    const startTimes = arr.map((p) => p.startedAt).filter((time) => time !== null);
+    cwds.set(tty, {
+      cwd: raw ? lightNormalize(raw) : null,
+      proc: procLabel(labelRec.cmd),
+      startedAt: startTimes.length ? Math.min(...startTimes) : null,
+    });
   }
   return { cwds, warnings };
 }

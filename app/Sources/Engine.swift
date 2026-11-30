@@ -9,6 +9,7 @@ struct EngineTab: Decodable {
     let tabId: String
     let tty: String
     let proc: String?
+    let startedAt: Double?
 }
 
 struct EngineGroup: Decodable {
@@ -35,6 +36,7 @@ struct EngineError: Decodable {
 struct EngineList: Decodable {
     let groups: [EngineGroup]
     let recent: [EngineRecent]
+    let unresolved: [EngineTab]?
     let errors: [EngineError]?   // partial-scan warnings; nil on older engines
 }
 
@@ -44,6 +46,7 @@ struct EngineList: Decodable {
 struct ListResult {
     let rows: [FolderRow]
     let status: String?
+    var recentTabs: [RecentTabRow] = []
 }
 
 // A specific open terminal within a folder.
@@ -52,6 +55,21 @@ struct TabRow {
     let proc: String   // "claude", "shell", "hermes", …
     let app: String    // "Terminal" / "iTerm2"
     let tty: String     // short, e.g. "ttys014"
+    let startedAt: Date?
+
+    init(_ tab: EngineTab) {
+        tabId = tab.tabId
+        proc = tab.proc.flatMap { $0.isEmpty ? nil : $0 } ?? tab.app.lowercased()
+        app = tab.app
+        tty = tab.tty.replacingOccurrences(of: "/dev/", with: "")
+        startedAt = tab.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+    }
+}
+
+struct RecentTabRow {
+    let tab: TabRow
+    let folderName: String
+    let folderDisplay: String
 }
 
 // One folder in the top-level list. Open folders carry their terminals.
@@ -193,11 +211,7 @@ enum Engine {
 
         var rows: [FolderRow] = []
         for g in parsed.groups {
-            let tabs = g.tabs.map { t -> TabRow in
-                let label = (t.proc?.isEmpty == false) ? t.proc! : t.app.lowercased()
-                let tty = t.tty.replacingOccurrences(of: "/dev/", with: "")
-                return TabRow(tabId: t.tabId, proc: label, app: t.app, tty: tty)
-            }
+            let tabs = g.tabs.map(TabRow.init)
             let procs = tabs.map { $0.proc }.joined(separator: " ")
             rows.append(FolderRow(
                 name: g.name,
@@ -231,7 +245,12 @@ enum Engine {
         } else {
             status = errs.first?.message
         }
-        return ListResult(rows: rows, status: status)
+        let candidates = rows.flatMap { folder in
+            folder.tabs.map { RecentTabRow(tab: $0, folderName: folder.name, folderDisplay: folder.display) }
+        } + (parsed.unresolved ?? []).map {
+            RecentTabRow(tab: TabRow($0), folderName: $0.app, folderDisplay: "Folder unavailable")
+        }
+        return ListResult(rows: rows, status: status, recentTabs: candidates)
     }
 
     /// Reuse the terminal in `path`, else open a new one there.
