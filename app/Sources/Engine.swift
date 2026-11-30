@@ -84,20 +84,9 @@ struct FolderRow {
 
 enum Engine {
 
-    private static var nodeResolved = false
-    private static var nodeCache: String?
-
-    /// Absolute path to a usable `node`, or nil if none can be found. GUI apps
-    /// launched by launchd inherit a minimal PATH, so we can't rely on PATH:
-    /// probe common locations (incl. nvm/fnm/volta/asdf), then, as a last
-    /// resort, ask a login shell (which sources the user's profile). Cached.
-    static var nodePath: String? {
-        if !nodeResolved {
-            nodeResolved = true
-            nodeCache = computeNodePath()
-        }
-        return nodeCache
-    }
+    /// Resolve once. GUI apps launched by launchd inherit a minimal PATH,
+    /// so probe common locations and fall back to the login shell's PATH.
+    static let nodePath = computeNodePath()
 
     static var nodeAvailable: Bool { nodePath != nil }
 
@@ -193,6 +182,13 @@ enum Engine {
         }
         proc.waitUntilExit()
         return data                                // safe: semaphore is a memory barrier
+    }
+
+    static func activeTabID(in backend: String) -> String? {
+        guard let data = run(["active-tab", backend], timeout: 3),
+              let output = String(data: data, encoding: .utf8) else { return nil }
+        let id = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? nil : id
     }
 
     /// Fetch folders (those with an open terminal first, then recent), plus an

@@ -32,6 +32,7 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     private var mode: Mode = .folders
     private var allFolders: [FolderRow] = []
     private var recentCandidates: [RecentTabRow] = []
+    private var lastUsedByTab: [String: Date] = [:]
     private var sessions: [SessionRow] = []
     private var current: FolderRow?
     private var terminals: [TabRow] = []        // filtered tabs of `current`
@@ -115,7 +116,7 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     }
 
     // Called each time the panel opens.
-    func reload() {
+    func reload(observing observation: TerminalActivity.Observation? = nil) {
         mode = .folders
         current = nil
         savedFolderQuery = ""
@@ -125,6 +126,7 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
         statusLabel.isHidden = false
         allFolders = []
         recentCandidates = []
+        lastUsedByTab = [:]
         sessions = []
         tableView.reloadData()
         updateHint()
@@ -132,12 +134,14 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
         reloadGeneration += 1
         let generation = reloadGeneration
         DispatchQueue.global(qos: .userInitiated).async {
+            let history = TerminalActivity.history(observing: observation)
             let result = Engine.list()
             DispatchQueue.main.async {
                 // A newer reload started while this one was scanning — drop it.
                 guard generation == self.reloadGeneration else { return }
                 self.allFolders = result.rows
                 self.recentCandidates = result.recentTabs
+                self.lastUsedByTab = history
                 // Honor whatever the user has typed while the scan ran — filtering
                 // with "" would discard their query and select the wrong row.
                 self.applyFolderFilter(self.searchField.stringValue)
@@ -164,21 +168,20 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
         let q = query.lowercased().trimmingCharacters(in: .whitespaces)
         let folders = q.isEmpty ? allFolders : allFolders.filter { fuzzy(q, $0.searchText) }
         let now = Date()
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: now)
-        let cutoff = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        let cutoff = TerminalActivity.cutoff(at: now)
         let recent = recentCandidates.compactMap { row -> (Date, RecentTabRow)? in
-            guard let start = row.tab.startedAt, start >= cutoff, start <= now else { return nil }
+            guard let used = TerminalActivity.recentUse(of: row.tab, in: lastUsedByTab, from: cutoff, through: now)
+            else { return nil }
             let searchable = [row.folderName, row.folderDisplay, row.tab.proc, row.tab.app, row.tab.tty]
                 .joined(separator: " ").lowercased()
-            return fuzzy(q, searchable) ? (start, row) : nil
+            return fuzzy(q, searchable) ? (used, row) : nil
         }.sorted { left, right in
             left.0 == right.0 ? left.1.tab.tabId < right.1.tab.tabId : left.0 > right.0
         }.map { SessionRow.recent($0.1) }
 
         sessions = [.heading("Today & Yesterday")]
         if recent.isEmpty {
-            sessions.append(.emptyRecent(q.isEmpty ? "No recent tabs found." : "No recent tabs match your search."))
+            sessions.append(.emptyRecent(q.isEmpty ? "No terminal activity recorded for today or yesterday." : "No recent tabs match your search."))
         } else {
             sessions.append(contentsOf: recent)
         }
