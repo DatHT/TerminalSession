@@ -18,6 +18,7 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     private enum Mode { case folders, terminals }
     private enum SessionRow {
         case heading(String)
+        case emptyRecent(String)
         case recent(RecentTabRow)
         case folder(FolderRow)
     }
@@ -140,7 +141,8 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
                 // Honor whatever the user has typed while the scan ran — filtering
                 // with "" would discard their query and select the wrong row.
                 self.applyFolderFilter(self.searchField.stringValue)
-                self.statusLabel.isHidden = !self.sessions.isEmpty || !result.rows.isEmpty
+                self.statusLabel.isHidden = !result.rows.isEmpty
+                    || self.sessions.indices.contains(where: { self.isSelectable($0) })
                 self.loadWarning = self.statusLabel.isHidden ? result.status : nil
                 if !self.statusLabel.isHidden {
                     self.statusLabel.stringValue = !Engine.nodeAvailable
@@ -174,12 +176,13 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
             left.0 == right.0 ? left.1.tab.tabId < right.1.tab.tabId : left.0 > right.0
         }.map { SessionRow.recent($0.1) }
 
-        sessions = []
-        if !recent.isEmpty {
-            sessions.append(.heading("Today & Yesterday"))
+        sessions = [.heading("Today & Yesterday")]
+        if recent.isEmpty {
+            sessions.append(.emptyRecent(q.isEmpty ? "No recent tabs found." : "No recent tabs match your search."))
+        } else {
             sessions.append(contentsOf: recent)
-            if !folders.isEmpty { sessions.append(.heading("All Items")) }
         }
+        if !folders.isEmpty { sessions.append(.heading("All Items")) }
         sessions.append(contentsOf: folders.map(SessionRow.folder))
         reloadAndSelectFirst()
     }
@@ -375,6 +378,8 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
         switch sessions[row] {
         case .heading(let title):
             cell.configure(title: title, subtitle: "", badge: "", accent: false)
+        case .emptyRecent(let message):
+            cell.configure(title: "", subtitle: message, badge: "", accent: false)
         case .recent(let recent):
             let tab = recent.tab
             let subtitle = "\(recent.folderDisplay) · \(tab.app) · \(tab.tty)"
@@ -400,14 +405,20 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
         return false
     }
 
-    private func isSelectable(_ row: Int) -> Bool { !isHeading(row) }
+    private func isSelectable(_ row: Int) -> Bool {
+        guard mode == .folders, sessions.indices.contains(row) else { return true }
+        switch sessions[row] {
+        case .heading, .emptyRecent: return false
+        case .recent, .folder: return true
+        }
+    }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { isSelectable(row) }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { isHeading(row) }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        isHeading(row) ? 26 : tableView.rowHeight
+        isSelectable(row) ? tableView.rowHeight : 26
     }
 }
 
@@ -475,7 +486,8 @@ final class FolderCellView: NSTableCellView {
             ]))
         }
         if !subtitle.isEmpty {
-            s.append(NSAttributedString(string: "\n" + subtitle, attributes: [
+            let separator = s.length == 0 ? "" : "\n"
+            s.append(NSAttributedString(string: separator + subtitle, attributes: [
                 .font: NSFont.systemFont(ofSize: 11),
                 .foregroundColor: secondary,
                 .paragraphStyle: para,
