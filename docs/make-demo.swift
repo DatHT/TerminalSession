@@ -1,8 +1,8 @@
 // Generates docs/demo.gif — an illustrated walkthrough of the search panel:
-// folder list → filter → expand a multi-terminal folder → pick the exact one.
+// recent tabs → all items → filter → pick an exact terminal.
 // Pure AppKit drawing + ImageIO GIF encoding, no dependencies.
 //
-//   swift docs/make-demo.swift
+//   swift docs/make-demo.swift [output.gif]
 //
 // Replace with a real screen recording any time (see docs/record-demo.sh).
 
@@ -26,7 +26,8 @@ let cSub = rgb(140, 149, 165)
 let cDim = rgb(110, 119, 135)
 
 struct Row { var title: String; var subtitle: String; var badge: String; var accent: Bool; var selected: Bool }
-struct Spec { var query: String; var placeholder: String; var caret: Bool; var rows: [Row]; var hint: String }
+enum Item { case section(String, divider: Bool), terminal(Row) }
+struct Spec { var query: String; var placeholder: String; var caret: Bool; var rows: [Item]; var hint: String }
 
 func text(_ s: String, _ x: CGFloat, _ topY: CGFloat, size: CGFloat, color: NSColor, weight: NSFont.Weight = .regular, rightAlignX: CGFloat? = nil) {
     let attrs: [NSAttributedString.Key: Any] = [
@@ -76,18 +77,31 @@ func drawFrame(_ spec: Spec) -> CGImage {
 
     // rows
     var y: CGFloat = 104
-    let rowH: CGFloat = 62
-    for r in spec.rows {
+    let rowH: CGFloat = 55
+    for item in spec.rows {
+        let r: Row
+        switch item {
+        case .section(let title, let divider):
+            if divider {
+                roundedRect(fx + 18, y + 4, fw - 36, 1, radius: 0, fill: cSub)
+            }
+            text(title, fx + 18, y + (divider ? 12 : 0), size: 12,
+                 color: divider ? cSub : cAccent, weight: .semibold)
+            y += divider ? 34 : 22
+            continue
+        case .terminal(let row):
+            r = row
+        }
         if r.selected {
             roundedRect(fx, y, fw, rowH - 6, radius: 8, fill: cSel)
             roundedRect(fx, y, 3, rowH - 6, radius: 1.5, fill: cAccent)
         }
-        text(r.title, fx + 18, y + 11, size: 15, color: cTitle, weight: .semibold)
+        text(r.title, fx + 18, y + 7, size: 15, color: cTitle, weight: .semibold)
         if !r.badge.isEmpty {
-            text(r.badge, 0, y + 13, size: 11.5, color: r.accent ? cAccent : cDim,
+            text(r.badge, 0, y + 9, size: 11.5, color: r.accent ? cAccent : cDim,
                  weight: r.accent ? .medium : .regular, rightAlignX: fx + fw - 16)
         }
-        text(r.subtitle, fx + 18, y + 33, size: 12, color: cSub)
+        text(r.subtitle, fx + 18, y + 27, size: 12, color: cSub)
         y += rowH
     }
 
@@ -102,46 +116,40 @@ func drawFrame(_ spec: Spec) -> CGImage {
 let foldersHint = "↑↓ move      ↵ open · ⟶ expand      esc close"
 let termsHint = "↑↓ move      ↵ focus      ⟵ / esc back"
 
-let frames: [(Spec, Double)] = [
-    (Spec(query: "", placeholder: "Search folders with a terminal…", caret: false, rows: [
-        Row(title: "terminalManagement", subtitle: "~/Documents/learning/claude/terminalManagement", badge: "2 terminals ›", accent: true, selected: true),
-        Row(title: "prompt", subtitle: "~/Documents/learning/claude/prompt", badge: "claude", accent: false, selected: false),
-        Row(title: "babytrack", subtitle: "~/Documents/learning/claude/babytrack", badge: "claude", accent: false, selected: false),
-        Row(title: "VoiceLog", subtitle: "~/Documents/VoiceLog", badge: "claude", accent: false, selected: false),
-    ], hint: foldersHint), 1.9),
+// These sample paths are fictional. Do not read local paths or open terminals.
+let root = "/tmp/terminal-demo"
+let atlas = "\(root)/atlas-web"
+let notes = "\(root)/paper-notes"
+let placeholder = "Search folders with a terminal…"
 
-    (Spec(query: "term", placeholder: "", caret: true, rows: [
-        Row(title: "terminalManagement", subtitle: "~/Documents/learning/claude/terminalManagement", badge: "2 terminals ›", accent: true, selected: true),
+let frames: [(Spec, Double)] = [
+    (Spec(query: "", placeholder: placeholder, caret: false, rows: [
+        .section("Today & Yesterday", divider: false),
+        .terminal(Row(title: "atlas-web", subtitle: atlas + " · Terminal · ttys001", badge: "shell", accent: false, selected: true)),
+        .terminal(Row(title: "paper-notes", subtitle: notes + " · iTerm2 · ttys002", badge: "shell", accent: false, selected: false)),
+        .section("All Items", divider: true),
+        .terminal(Row(title: "atlas-web", subtitle: atlas, badge: "2 terminals ›", accent: true, selected: false)),
+        .terminal(Row(title: "paper-notes", subtitle: notes, badge: "shell", accent: false, selected: false)),
+    ], hint: foldersHint), 2.4),
+
+    (Spec(query: "atlas", placeholder: "", caret: true, rows: [
+        .section("Today & Yesterday", divider: false),
+        .terminal(Row(title: "atlas-web", subtitle: atlas + " · Terminal · ttys001", badge: "shell", accent: false, selected: false)),
+        .section("All Items", divider: true),
+        .terminal(Row(title: "atlas-web", subtitle: atlas, badge: "2 terminals ›", accent: true, selected: true)),
     ], hint: foldersHint), 1.5),
 
-    (Spec(query: "term", placeholder: "", caret: false, rows: [
-        Row(title: "‹ terminalManagement", subtitle: "expanded — pick a terminal", badge: "", accent: false, selected: false),
-        Row(title: "claude", subtitle: "Terminal · ttys014", badge: "", accent: false, selected: true),
-        Row(title: "shell", subtitle: "Terminal · ttys001", badge: "", accent: false, selected: false),
-    ], hint: termsHint), 1.6),
-
-    (Spec(query: "", placeholder: "‹ terminalManagement — pick a terminal", caret: false, rows: [
-        Row(title: "‹ terminalManagement", subtitle: "expanded — pick a terminal", badge: "", accent: false, selected: false),
-        Row(title: "claude", subtitle: "Terminal · ttys014", badge: "", accent: false, selected: false),
-        Row(title: "shell", subtitle: "Terminal · ttys001", badge: "↵ jump", accent: true, selected: true),
-    ], hint: termsHint), 1.9),
+    (Spec(query: "", placeholder: "‹ atlas-web — pick a terminal", caret: false, rows: [
+        .terminal(Row(title: "shell", subtitle: "Terminal · ttys001", badge: "", accent: false, selected: false)),
+        .terminal(Row(title: "vite", subtitle: "iTerm2 · ttys003", badge: "↵ focus", accent: true, selected: true)),
+    ], hint: termsHint), 2.0),
 ]
 
-let images = frames.map { drawFrame($0.0) }
-let outDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("docs")
-try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-let gifURL = outDir.appendingPathComponent("demo.gif")
-
-let dest = CGImageDestinationCreateWithURL(gifURL as CFURL, UTType.gif.identifier as CFString, images.count, nil)!
+let gifURL = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "docs/demo.gif")
+let dest = CGImageDestinationCreateWithURL(gifURL as CFURL, UTType.gif.identifier as CFString, frames.count, nil)!
 CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-for (i, img) in images.enumerated() {
-    CGImageDestinationAddImage(dest, img, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: frames[i].1]] as CFDictionary)
+for (spec, delay) in frames {
+    CGImageDestinationAddImage(dest, drawFrame(spec), [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary)
 }
-CGImageDestinationFinalize(dest)
+guard CGImageDestinationFinalize(dest) else { fatalError("Could not write the demo GIF") }
 print("wrote \(gifURL.path)")
-
-// also dump the first frame as PNG for quick visual review
-let pngRep = NSBitmapImageRep(cgImage: images[0])
-if let png = pngRep.representation(using: .png, properties: [:]) {
-    try? png.write(to: outDir.appendingPathComponent("demo_frame1.png"))
-}
