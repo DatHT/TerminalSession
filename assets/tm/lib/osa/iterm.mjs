@@ -8,6 +8,16 @@ import { shellQuote } from "../paths.mjs";
 export const APP = "iTerm2";
 const BUNDLE = 'application id "com.googlecode.iterm2"';
 
+export async function activeTabId() {
+  const id = await osa(`
+    if ${BUNDLE} is not running then return ""
+    tell ${BUNDLE}
+      if (count of windows) is 0 then return ""
+      return id of current session of current tab of current window as text
+    end tell`, { timeoutMs: 2000 });
+  return id ? `iterm:${id}` : null;
+}
+
 /**
  * Enumerate every open iTerm2 session (a session is a pane/tab), INCLUDING
  * buried sessions. Returns raw tabs without cwd; the engine resolves cwds for

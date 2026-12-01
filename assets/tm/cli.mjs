@@ -17,6 +17,9 @@ import {
   doctor,
 } from "./lib/engine.mjs";
 
+import * as terminal from "./lib/osa/terminal.mjs";
+import * as iterm from "./lib/osa/iterm.mjs";
+
 const [, , cmd, ...rest] = process.argv;
 const flags = new Set(rest.filter((a) => a.startsWith("--")));
 const pos = rest.filter((a) => !a.startsWith("--"));
@@ -61,6 +64,14 @@ async function main() {
         console.log("\nRecent (no terminal open):");
         for (const r of data.recent) console.log(`  ${r.name}   ${r.display}`);
       }
+      break;
+    }
+
+    case "active-tab": {
+      const driver = pos[0] === "terminal" ? terminal : pos[0] === "iterm" ? iterm : null;
+      if (!driver) return fail("usage: active-tab terminal|iterm");
+      const id = await driver.activeTabId();
+      if (id) console.log(id);
       break;
     }
 

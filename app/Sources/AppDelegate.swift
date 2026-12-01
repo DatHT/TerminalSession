@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import CoreGraphics
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -17,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The launch auto-show, cancellable so it never races a user-initiated
     /// show/hide (it would re-run reload and wipe typed text).
     private var autoShowItem: DispatchWorkItem?
+    private var activityTimer: Timer?
+    private var activitySamplePending = false
 
     // Candidate global hot keys, tried in order until one is free. None need
     // Accessibility permission (Carbon hot keys).
@@ -73,6 +76,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         buildPanel()
         setupHotKey()
         updateTooltip()
+        let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            self?.sampleTerminalActivity()
+        }
+        timer.tolerance = 0.25
+        activityTimer = timer
 
         // Opening the app should do something visible. It's a menu-bar agent
         // (no window by default), so show the search panel on launch — unless
@@ -88,6 +96,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showPanel()
         return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        activityTimer?.invalidate()
+    }
+
+    private func sampleTerminalActivity() {
+        // Read only system-wide idle time, never the input itself. Skip idle
+        // sessions so leaving a terminal visible overnight doesn't mark it used.
+        let idle = min(
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown),
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown),
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel)
+        )
+        guard !panel.isVisible, !activitySamplePending, idle <= 3,
+              let observation = TerminalActivity.currentTerminal() else { return }
+        activitySamplePending = true
+        TerminalActivity.sample(observation) { [weak self] in
+            self?.activitySamplePending = false
+        }
     }
 
     // MARK: - setup
@@ -203,8 +231,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard panel != nil else { return }
         autoShowItem?.cancel()
         autoShowItem = nil
+        let observation = TerminalActivity.currentTerminal()
         if NSApp.isHidden { NSApp.unhide(nil) }
-        vc.reload()
+        vc.reload(observing: observation)
         positionPanel()
         // Deliberately NO NSApp.activate: a .nonactivatingPanel takes keyboard
         // focus on makeKey without activating the app, so the full-screen app

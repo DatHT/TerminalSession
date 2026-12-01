@@ -16,6 +16,17 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     NSSearchFieldDelegate {
 
     private enum Mode { case folders, terminals }
+    private enum SessionSection: String {
+        case recent = "Today & Yesterday"
+        case all = "All Items"
+    }
+
+    private enum SessionRow {
+        case heading(SessionSection)
+        case emptyRecent(String)
+        case recent(RecentTabRow)
+        case folder(FolderRow)
+    }
 
     private let searchField = NSSearchField()
     private let tableView: NSTableView = PassiveTableView()
@@ -25,7 +36,9 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
 
     private var mode: Mode = .folders
     private var allFolders: [FolderRow] = []
-    private var folders: [FolderRow] = []       // filtered
+    private var recentCandidates: [RecentTabRow] = []
+    private var lastUsedByTab: [String: Date] = [:]
+    private var sessions: [SessionRow] = []
     private var current: FolderRow?
     private var terminals: [TabRow] = []        // filtered tabs of `current`
     private var savedFolderQuery = ""
@@ -108,7 +121,7 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     }
 
     // Called each time the panel opens.
-    func reload() {
+    func reload(observing observation: TerminalActivity.Observation? = nil) {
         mode = .folders
         current = nil
         savedFolderQuery = ""
@@ -117,26 +130,30 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
         statusLabel.stringValue = "Loading…"
         statusLabel.isHidden = false
         allFolders = []
-        folders = []
+        recentCandidates = []
+        lastUsedByTab = [:]
+        sessions = []
         tableView.reloadData()
         updateHint()
 
         reloadGeneration += 1
         let generation = reloadGeneration
         DispatchQueue.global(qos: .userInitiated).async {
+            let history = TerminalActivity.history(observing: observation)
             let result = Engine.list()
             DispatchQueue.main.async {
                 // A newer reload started while this one was scanning — drop it.
                 guard generation == self.reloadGeneration else { return }
                 self.allFolders = result.rows
-                // A warning decorates the footer only when we DO have rows; when
-                // the list is empty the reason goes in the centered status label.
-                self.loadWarning = result.rows.isEmpty ? nil : result.status
+                self.recentCandidates = result.recentTabs
+                self.lastUsedByTab = history
                 // Honor whatever the user has typed while the scan ran — filtering
                 // with "" would discard their query and select the wrong row.
                 self.applyFolderFilter(self.searchField.stringValue)
                 self.statusLabel.isHidden = !result.rows.isEmpty
-                if result.rows.isEmpty {
+                    || self.sessions.indices.contains(where: { self.isSelectable($0) })
+                self.loadWarning = self.statusLabel.isHidden ? result.status : nil
+                if !self.statusLabel.isHidden {
                     self.statusLabel.stringValue = !Engine.nodeAvailable
                         ? "Node.js not found.\nInstall Node so the tool can read your terminals."
                         : (result.status ?? "No open terminals.\nType a path (⏎) to open one.")
@@ -154,7 +171,27 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
 
     private func applyFolderFilter(_ query: String) {
         let q = query.lowercased().trimmingCharacters(in: .whitespaces)
-        folders = q.isEmpty ? allFolders : allFolders.filter { fuzzy(q, $0.searchText) }
+        let folders = q.isEmpty ? allFolders : allFolders.filter { fuzzy(q, $0.searchText) }
+        let now = Date()
+        let cutoff = TerminalActivity.cutoff(at: now)
+        let recent = recentCandidates.compactMap { row -> (Date, RecentTabRow)? in
+            guard let used = TerminalActivity.recentUse(of: row.tab, in: lastUsedByTab, from: cutoff, through: now)
+            else { return nil }
+            let searchable = [row.folderName, row.folderDisplay, row.tab.proc, row.tab.app, row.tab.tty]
+                .joined(separator: " ").lowercased()
+            return fuzzy(q, searchable) ? (used, row) : nil
+        }.sorted { left, right in
+            left.0 == right.0 ? left.1.tab.tabId < right.1.tab.tabId : left.0 > right.0
+        }.map { SessionRow.recent($0.1) }
+
+        sessions = [.heading(.recent)]
+        if recent.isEmpty {
+            sessions.append(.emptyRecent(q.isEmpty ? "No terminal activity recorded for today or yesterday." : "No recent tabs match your search."))
+        } else {
+            sessions.append(contentsOf: recent)
+        }
+        if !folders.isEmpty { sessions.append(.heading(.all)) }
+        sessions.append(contentsOf: folders.map(SessionRow.folder))
         reloadAndSelectFirst()
     }
 
@@ -167,9 +204,9 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
 
     private func reloadAndSelectFirst() {
         tableView.reloadData()
-        let count = (mode == .folders) ? folders.count : terminals.count
-        if count > 0 {
-            tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let rows = 0..<numberOfRows(in: tableView)
+        if let first = rows.first(where: { isSelectable($0) }) {
+            tableView.selectRowIndexes(IndexSet(integer: first), byExtendingSelection: false)
             tableView.scrollRowToVisible(0)
         }
     }
@@ -220,19 +257,30 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     }
 
     private func moveSelection(by delta: Int) {
-        let count = (mode == .folders) ? folders.count : terminals.count
-        guard count > 0 else { return }
-        let next = min(max(0, tableView.selectedRow + delta), count - 1)
+        let rows = 0..<numberOfRows(in: tableView)
+        let current = tableView.selectedRow
+        let next = delta > 0
+            ? rows.first { $0 > current && isSelectable($0) }
+            : rows.reversed().first { $0 < current && isSelectable($0) }
+        guard let next else { return }
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
     }
 
-    private func selectedFolder() -> FolderRow? {
-        let r = tableView.selectedRow
-        return (r >= 0 && r < folders.count) ? folders[r] : nil
+    private var selectedSession: SessionRow? {
+        let row = tableView.selectedRow
+        return sessions.indices.contains(row) ? sessions[row] : nil
     }
 
-    @objc private func activateSelection() { activatePrimary() }
+    private func selectedFolder() -> FolderRow? {
+        guard case .folder(let folder)? = selectedSession else { return nil }
+        return folder
+    }
+
+    @objc private func activateSelection() {
+        guard tableView.clickedRow >= 0, isSelectable(tableView.clickedRow) else { return }
+        activatePrimary()
+    }
 
     private func activatePrimary() {
         if mode == .terminals {
@@ -241,7 +289,10 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
             focusAndClose(terminals[r].tabId)
             return
         }
-        // folders mode
+        if case .recent(let row)? = selectedSession {
+            focusAndClose(row.tab.tabId)
+            return
+        }
         guard let f = selectedFolder() else {
             // Nothing selected but the user typed a path → open it.
             let typed = searchField.stringValue.trimmingCharacters(in: .whitespaces)
@@ -317,7 +368,7 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
     // MARK: - table data
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        mode == .folders ? folders.count : terminals.count
+        mode == .folders ? sessions.count : terminals.count
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?,
@@ -326,8 +377,22 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
         let cell = (tableView.makeView(withIdentifier: id, owner: self) as? FolderCellView)
             ?? FolderCellView(id: id)
 
-        if mode == .folders {
-            let f = folders[row]
+        if mode == .terminals {
+            let t = terminals[row]
+            cell.configure(title: t.proc, subtitle: "\(t.app) · \(t.tty)", badge: "", accent: false)
+            return cell
+        }
+
+        switch sessions[row] {
+        case .heading(let section):
+            return SectionHeaderView(title: section.rawValue, leadingSection: section == .recent)
+        case .emptyRecent(let message):
+            cell.configure(title: "", subtitle: message, badge: "", accent: false)
+        case .recent(let recent):
+            let tab = recent.tab
+            let subtitle = "\(recent.folderDisplay) · \(tab.app) · \(tab.tty)"
+            cell.configure(title: recent.folderName, subtitle: subtitle, badge: tab.proc, accent: false)
+        case .folder(let f):
             let badge: String
             let accent: Bool
             if !f.isOpen {
@@ -338,14 +403,67 @@ final class SearchViewController: NSViewController, NSTableViewDataSource, NSTab
                 badge = f.tabs.first?.proc ?? ""; accent = false
             }
             cell.configure(title: f.name, subtitle: f.display, badge: badge, accent: accent)
-        } else {
-            let t = terminals[row]
-            cell.configure(title: t.proc, subtitle: "\(t.app) · \(t.tty)", badge: "", accent: false)
         }
         return cell
     }
 
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { true }
+    private func isHeading(_ row: Int) -> Bool {
+        guard mode == .folders, sessions.indices.contains(row) else { return false }
+        if case .heading = sessions[row] { return true }
+        return false
+    }
+
+    private func isSelectable(_ row: Int) -> Bool {
+        guard mode == .folders, sessions.indices.contains(row) else { return true }
+        switch sessions[row] {
+        case .heading, .emptyRecent: return false
+        case .recent, .folder: return true
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { isSelectable(row) }
+
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { isHeading(row) }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        if mode == .folders, sessions.indices.contains(row), case .heading(let section) = sessions[row] {
+            return section == .recent ? 30 : 42
+        }
+        return isSelectable(row) ? tableView.rowHeight : 26
+    }
+}
+
+private final class SectionHeaderView: NSTableCellView {
+    init(title: String, leadingSection: Bool) {
+        super.init(frame: .zero)
+
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 11, weight: .semibold)
+        heading.textColor = leadingSection ? .controlAccentColor : .secondaryLabelColor
+        heading.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(heading)
+
+        NSLayoutConstraint.activate([
+            heading.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            heading.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            heading.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+
+        if !leadingSection {
+            let divider = NSBox()
+            divider.boxType = .separator
+            divider.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(divider)
+            NSLayoutConstraint.activate([
+                divider.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+                divider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+                divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+                divider.heightAnchor.constraint(equalToConstant: 1),
+            ])
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 // A two-line row: bold title + optional badge, dim subtitle. Recolors when
@@ -412,7 +530,8 @@ final class FolderCellView: NSTableCellView {
             ]))
         }
         if !subtitle.isEmpty {
-            s.append(NSAttributedString(string: "\n" + subtitle, attributes: [
+            let separator = s.length == 0 ? "" : "\n"
+            s.append(NSAttributedString(string: separator + subtitle, attributes: [
                 .font: NSFont.systemFont(ofSize: 11),
                 .foregroundColor: secondary,
                 .paragraphStyle: para,

@@ -11,6 +11,24 @@ function shortTty(tty) {
   return String(tty || "").replace(/^\/dev\//, "");
 }
 
+function tabId(windowId, tty) {
+  return `terminal:${windowId}:${shortTty(tty)}`;
+}
+
+export async function activeTabId() {
+  const raw = await osa(`
+    if application "Terminal" is not running then return ""
+    tell application "Terminal"
+      if (count of windows) is 0 then return ""
+      set w to front window
+      set terminalTTY to tty of selected tab of w
+      if terminalTTY is missing value or terminalTTY is "" then return ""
+      return (id of w as text) & "|" & terminalTTY
+    end tell`, { timeoutMs: 2000 });
+  const [windowId, tty] = raw.split("|");
+  return tty ? tabId(windowId, tty) : null;
+}
+
 /**
  * Enumerate every open Terminal tab. Returns raw tabs *without* cwd (the engine
  * resolves cwds for all apps in one batched pass).
@@ -79,7 +97,7 @@ export async function enumerate() {
     tabs.push({
       app: APP,
       windowId: Number(wid),
-      tabId: `terminal:${wid}:${shortTty(tty)}`,
+      tabId: tabId(wid, tty),
       tty,
       selected: sel === "true",
       frontmost: fm === "true",

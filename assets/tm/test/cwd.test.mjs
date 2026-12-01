@@ -5,7 +5,7 @@
 // Run: node assets/tm/test/cwd.test.mjs
 
 import assert from "node:assert";
-import { orderCandidates } from "../lib/cwd.mjs";
+import { orderCandidates, parseProcessSnapshot } from "../lib/cwd.mjs";
 import { lightNormalize } from "../lib/paths.mjs";
 
 let passed = 0;
@@ -96,6 +96,20 @@ test("lightNormalize canonicalizes without touching the filesystem", () => {
   assert.strictEqual(lightNormalize("/a/b/"), "/a/b");
   assert.strictEqual(lightNormalize("/"), "/");
   assert.strictEqual(lightNormalize("/x/y/z/../.."), "/x");
+});
+
+test("process snapshot keeps start times, command text, and only requested TTYs", () => {
+  const snapshot = [
+    " 42 41 42 ttys001 Mon Nov 30 09:00:00 2026 foreground --arg",
+    " 91  1 42 ttys001 Sun Nov 29 23:59:00 2026 -zsh",
+    " 12  1 -1 ttys002 Mon Nov 30 08:00:00 2026 -bash",
+  ].join("\n");
+  const processes = parseProcessSnapshot(snapshot, new Set(["ttys001"]));
+  assert.deepStrictEqual([...processes.keys()], ["ttys001"]);
+  assert.deepStrictEqual(processes.get("ttys001").map(({ cmd, startedAt }) => [cmd, startedAt]), [
+    ["foreground --arg", Date.UTC(2026, 10, 30, 9)],
+    ["-zsh", Date.UTC(2026, 10, 29, 23, 59)],
+  ]);
 });
 
 console.log(`\n${passed} passed`);
